@@ -151,6 +151,8 @@ PROMPT = """Ты оцениваешь квартиру в Алматы по фо
     смешанных квартир, отсутствия ключевых комнат.
 
 11. summary — одна-две фразы по-русски: что за квартира по факту и главное расхождение с текстом, если есть.
+    Все тексты в ответе пиши только по-русски, без слов и иероглифов из других языков.
+    Технику и мебель называй отсутствующей, только если на фото её точно нет, а не просто не видно.
 """
 
 
@@ -175,6 +177,24 @@ def make_sheets(photo_paths, out_dir, per_sheet=6, tile=(750, 470)):
         sheet.save(file, quality=82)
         sheets.append(file)
     return sheets
+
+
+def photo_paths(con, root, listing_id):
+    """Пути к скачанным фото квартиры, которые реально лежат на диске."""
+    paths = [Path(root) / p["path"] for p in con.execute(
+        "SELECT path FROM photos WHERE listing_id = ? ORDER BY n", (listing_id,))]
+    return [p for p in paths if p.exists()]
+
+
+def vision_prompt(r):
+    """Текст запроса оценки фото для квартиры r (строка из listings)."""
+    return PROMPT.format(facts=_facts(r), description=r["description"] or "текста нет")
+
+
+def ask_vision(stage, r, photos):
+    """Один запрос оценки фото: коллажи + текст продавца. В базу не пишет (можно звать из потока)."""
+    sheets = make_sheets(photos, photos[0].parent / "sheets")
+    return ask(stage, vision_prompt(r), sheets, ANSWER_SCHEMA)
 
 
 def _facts(r):
@@ -208,13 +228,7 @@ def assess(cfg, con, root, log=print, limit=None):
         f"модель {stage.get('model')}, потоков: {threads})")
 
     # Список фото читаем заранее в главном потоке: с базой работает только он.
-    tasks = []
-    for r in rows:
-        photos = [Path(root) / p["path"] for p in con.execute(
-            "SELECT path FROM photos WHERE listing_id = ? ORDER BY n", (r["id"],))]
-        photos = [p for p in photos if p.exists()]
-        if photos:
-            tasks.append((r, photos))
+    tasks = [(r, photos) for r in rows if (photos := photo_paths(con, root, r["id"]))]
 
     stop = threading.Event()      # поднимается, когда ИИ недоступен (нет входа, кончился лимит)
 
@@ -223,9 +237,7 @@ def assess(cfg, con, root, log=print, limit=None):
         if stop.is_set():
             return r, photos, None, "остановлено"
         try:
-            sheets = make_sheets(photos, photos[0].parent / "sheets")
-            prompt = PROMPT.format(facts=_facts(r), description=r["description"] or "текста нет")
-            return r, photos, ask(stage, prompt, sheets, ANSWER_SCHEMA), None
+            return r, photos, ask_vision(stage, r, photos), None
         except LLMUnavailable as e:
             stop.set()
             return r, photos, None, f"СТОП: {e}"

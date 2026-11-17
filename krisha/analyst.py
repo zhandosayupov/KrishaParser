@@ -101,6 +101,45 @@ def _vision_text(v):
     return " ".join(parts)
 
 
+def build_prompt(con, f):
+    """Запрос аналитику по одной квартире f (строка из load_flats). Возвращает (basis, prompt).
+
+    basis — цифры, на которых построен вердикт: изменились — вердикт пора пересчитать.
+    """
+    id_ = f["id"]
+    b = con.execute("SELECT * FROM benefit WHERE listing_id = ?", (id_,)).fetchone()
+    m = con.execute("SELECT * FROM metrics WHERE listing_id = ?", (id_,)).fetchone()
+    v = con.execute("SELECT * FROM vision WHERE listing_id = ?", (id_,)).fetchone()
+    basis = f"{f['price']}|{b['benefit_pct']}|{b['level']}"
+    first = con.execute("SELECT price FROM price_history WHERE listing_id = ? ORDER BY seen_at LIMIT 1",
+                        (id_,)).fetchone()
+    drop = (first["price"] if first else f["price"]) - f["price"]
+    flags = " ".join(filter(None, [
+        "КВАРТИРА В ЗАЛОГЕ." if f["pledged"] else "",
+        "В тексте есть «срочно»." if m["urgent"] else "",
+        "В тексте есть «торг»." if m["bargain"] else "",
+        f"Цена снижена на {mln(drop)} млн с момента появления." if drop > 0 else ""]))
+    cvd = b["complex_vs_district"]
+    complex_note = "" if cvd is None else (
+        f"Сам ЖК в среднем {'дешевле' if cvd > 0 else 'дороже'} района на {abs(cvd):.0f}%.")
+    prompt = PROMPT.format(
+        rooms=f["rooms"], area=f["area"], floor=f["floor"], floors=f["floors"],
+        year=f["year"] or "?", house_type=f["house_type"] or "не указан",
+        complex=f["complex"] or "не указан", district=f["district"] or "район не указан",
+        address=f["address"] or "не указан", price=mln(f["price"]), price_m2=m["price_m2"],
+        seller=f["seller_type"], flags=flags, scenario=SCENARIOS[b["scenario"]],
+        level=b["level"], level_name=LEVELS[b["level"]],
+        level_source="фото" if b["level_source"] == "photo" else "слова продавца",
+        reno=mln(b["reno_cost"]), equip=mln(b["equip_value"]), ready_m2=b["ready_m2"],
+        raw_complex=pct(b["raw_complex"]), ready_complex=pct(b["ready_complex"]), n_complex=b["n_complex"],
+        raw_nearby=pct(b["raw_nearby"]), ready_nearby=pct(b["ready_nearby"]), n_nearby=b["n_nearby"],
+        raw_district=pct(b["raw_district"]), ready_district=pct(b["ready_district"]),
+        n_district=b["n_district"], benefit=mln(b["benefit_tg"]), benefit_pct=b["benefit_pct"],
+        complex_note=complex_note, vision=_vision_text(v),
+        description=f["description"] or "текста нет")
+    return basis, prompt
+
+
 def analyse(cfg, con, log=print, limit=None):
     """Выносит вердикты по лучшим кандидатам каждого сценария. Готовые вердикты не пересчитывает."""
     stage = cfg["llm"]["analyst"]
@@ -120,40 +159,10 @@ def analyse(cfg, con, log=print, limit=None):
     # Запросы готовим заранее в главном потоке: с базой работает только он.
     tasks = []
     for id_ in ids:
-        f = flats[id_]
-        b = con.execute("SELECT * FROM benefit WHERE listing_id = ?", (id_,)).fetchone()
-        m = con.execute("SELECT * FROM metrics WHERE listing_id = ?", (id_,)).fetchone()
-        v = con.execute("SELECT * FROM vision WHERE listing_id = ?", (id_,)).fetchone()
-        basis = f"{f['price']}|{b['benefit_pct']}|{b['level']}"
+        basis, prompt = build_prompt(con, flats[id_])
         old = con.execute("SELECT basis FROM analyst WHERE listing_id = ?", (id_,)).fetchone()
         if old and old["basis"] == basis:
             continue
-        first = con.execute("SELECT price FROM price_history WHERE listing_id = ? ORDER BY seen_at LIMIT 1",
-                            (id_,)).fetchone()
-        drop = (first["price"] if first else f["price"]) - f["price"]
-        flags = " ".join(filter(None, [
-            "КВАРТИРА В ЗАЛОГЕ." if f["pledged"] else "",
-            "В тексте есть «срочно»." if m["urgent"] else "",
-            "В тексте есть «торг»." if m["bargain"] else "",
-            f"Цена снижена на {mln(drop)} млн с момента появления." if drop > 0 else ""]))
-        cvd = b["complex_vs_district"]
-        complex_note = "" if cvd is None else (
-            f"Сам ЖК в среднем {'дешевле' if cvd > 0 else 'дороже'} района на {abs(cvd):.0f}%.")
-        prompt = PROMPT.format(
-            rooms=f["rooms"], area=f["area"], floor=f["floor"], floors=f["floors"],
-            year=f["year"] or "?", house_type=f["house_type"] or "не указан",
-            complex=f["complex"] or "не указан", district=f["district"] or "район не указан",
-            address=f["address"] or "не указан", price=mln(f["price"]), price_m2=m["price_m2"],
-            seller=f["seller_type"], flags=flags, scenario=SCENARIOS[b["scenario"]],
-            level=b["level"], level_name=LEVELS[b["level"]],
-            level_source="фото" if b["level_source"] == "photo" else "слова продавца",
-            reno=mln(b["reno_cost"]), equip=mln(b["equip_value"]), ready_m2=b["ready_m2"],
-            raw_complex=pct(b["raw_complex"]), ready_complex=pct(b["ready_complex"]), n_complex=b["n_complex"],
-            raw_nearby=pct(b["raw_nearby"]), ready_nearby=pct(b["ready_nearby"]), n_nearby=b["n_nearby"],
-            raw_district=pct(b["raw_district"]), ready_district=pct(b["ready_district"]),
-            n_district=b["n_district"], benefit=mln(b["benefit_tg"]), benefit_pct=b["benefit_pct"],
-            complex_note=complex_note, vision=_vision_text(v),
-            description=f["description"] or "текста нет")
         tasks.append((id_, basis, prompt))
 
     stop = threading.Event()      # поднимается, когда ИИ недоступен (нет входа, кончился лимит)

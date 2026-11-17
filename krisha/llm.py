@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import requests
@@ -108,9 +109,23 @@ def _ask_claude_cli(stage, prompt, images, schema):
 
 # ---------- OpenAI-совместимые сервисы (в том числе бесплатные) ----------
 
+def env_key(name):
+    """Ключ из переменной окружения. На Windows ключ, заданный через setx, виден только
+    новым программам, поэтому если в окружении его нет — читаем прямо из настроек пользователя."""
+    value = os.environ.get(name, "")
+    if not value and os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+                value = winreg.QueryValueEx(k, name)[0]
+        except OSError:
+            pass
+    return value
+
+
 def _ask_openai_compatible(stage, prompt, images, schema):
     key_env = stage.get("api_key_env", "")
-    key = os.environ.get(key_env, "") if key_env else ""
+    key = env_key(key_env) if key_env else ""
     if key_env and not key:
         raise LLMUnavailable(f"не задана переменная окружения {key_env} с ключом")
     content = [{"type": "text", "text": prompt + "\n\nОтветь одним JSON-объектом строго по этой схеме:\n"
@@ -118,19 +133,34 @@ def _ask_openai_compatible(stage, prompt, images, schema):
     for p in images:
         b64 = base64.b64encode(Path(p).read_bytes()).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-    resp = requests.post(
-        stage["base_url"].rstrip("/") + "/chat/completions",
-        headers={"Authorization": f"Bearer {key}"} if key else {},
-        json={"model": stage["model"], "messages": [{"role": "user", "content": content}],
-              "response_format": {"type": "json_object"}},
-        timeout=stage.get("timeout_sec", 300))
+    body = {"model": stage["model"], "messages": [{"role": "user", "content": content}]}
+    if stage.get("json_mode", True):         # не все модели понимают response_format: тогда json_mode: false
+        body["response_format"] = {"type": "json_object"}
+    body.update(stage.get("extra_body") or {})   # особые параметры сервиса, например reasoning_effort
+    # Бесплатные тарифы ограничивают запросы в минуту: на отказ 429 ждём и повторяем.
+    # Если отказы идут подряд rate_retries раз — значит, кончился дневной лимит, останавливаемся.
+    for attempt in range(stage.get("rate_retries", 6) + 1):
+        try:
+            resp = requests.post(
+                stage["base_url"].rstrip("/") + "/chat/completions",
+                headers={"Authorization": f"Bearer {key}"} if key else {},
+                json=body, timeout=stage.get("timeout_sec", 300))
+        except requests.RequestException as e:
+            raise LLMError(f"нет связи с сервисом: {e}")
+        if resp.status_code != 429:
+            break
+        wait = resp.headers.get("Retry-After", "")
+        time.sleep(float(wait) if wait.replace(".", "", 1).isdigit() else 10 * (attempt + 1))
     if resp.status_code in (401, 403):
         raise LLMUnavailable(f"сервис отклонил ключ ({resp.status_code})")
     if resp.status_code == 429:
         raise LLMUnavailable("лимит запросов сервиса исчерпан, продолжите позже")
     if resp.status_code != 200:
         raise LLMError(f"сервис ответил {resp.status_code}: {resp.text[:300]}")
-    return _json_from_text(resp.json()["choices"][0]["message"]["content"])
+    data = resp.json()
+    USAGE["calls"] += 1
+    USAGE["tokens"] += (data.get("usage") or {}).get("total_tokens") or 0
+    return _json_from_text(data["choices"][0]["message"]["content"])
 
 
 # ---------- общее ----------

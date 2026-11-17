@@ -56,8 +56,16 @@ photos:
 #       base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
 #       model: "gemini-2.5-flash"
 #       api_key_env: "GEMINI_API_KEY"     # имя переменной окружения с ключом
+#       threads: 1                        # бесплатные тарифы ограничивают запросы в минуту
+#   Бесплатный Mistral (тариф Experiment, ~1 запрос в секунду, без дневного потолка):
+#       base_url: "https://api.mistral.ai/v1"
+#       model: "pixtral-large-latest"
+#       api_key_env: "MISTRAL_API_KEY"
+#   rate_retries: 6 — сколько раз подряд ждать и повторять при отказе «слишком часто» (429)
 llm:
   vision:                    # оценка фото и сверка с текстом
+    # Пробовали бесплатный Qwen через Groq (17.11.2026): на деле одна квартира в ~45 минут
+    # из-за лимитов — непригодно. Сравнение моделей: run.py compare, итог в compare_report.html.
     provider: claude_cli
     model: haiku             # дешёвая модель: экономим лимит подписки. Точнее, но дороже: sonnet
     timeout_sec: 300
@@ -103,6 +111,65 @@ benefit:
 analyst:
   top_per_scenario: 10       # сколько лучших по выгоде брать в каждом сценарии
   min_benefit_pct: 3         # квартиры с выгодой меньше этого аналитику не показываем
+
+# Сравнение моделей: run.py compare. Все кандидаты отвечают на одной выборке квартир,
+# итог — страница compare_report.html. Рабочая оценка (блок llm выше) участвует сама.
+# Кандидат без ключа в окружении пропускается. stages — какие этапы ему давать (по умолчанию оба).
+# Имена моделей у бесплатных сервисов меняются: если сервис ответил 404 — сверьте имя в его кабинете.
+compare:
+  sample: 20                 # сколько квартир в выборке (равномерно по уровням отделки)
+  candidates:
+    sonnet:                  # сильная модель Claude как ориентир; тратит лимит подписки
+      provider: claude_cli
+      model: sonnet
+      threads: 4
+    mistral_large:           # console.mistral.ai, бесплатный тариф Experiment
+      provider: openai_compatible
+      base_url: "https://api.mistral.ai/v1"
+      model: "mistral-large-latest"
+      api_key_env: MISTRAL_API_KEY
+      threads: 1
+    gemini_flash:            # aistudio.google.com, бесплатный ключ
+      provider: openai_compatible
+      base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+      model: "gemini-flash-latest"
+      api_key_env: GEMINI_API_KEY
+      threads: 1
+    haiku:                   # рабочий аналитик сейчас (оценка фото haiku уже есть в таблице vision)
+      provider: claude_cli
+      model: haiku
+      threads: 4
+      stages: [analyst]
+    # Groq бесплатно: 1000 запросов в день, но 8000 токенов в минуту — примерно запрос в минуту с фото.
+    groq_qwen:               # console.groq.com; видит фото
+      provider: openai_compatible
+      base_url: "https://api.groq.com/openai/v1"
+      model: "qwen/qwen3.8-27b"
+      api_key_env: GROQ_API_KEY
+      threads: 1
+    groq_gptoss:             # фото не видит — только аналитик
+      provider: openai_compatible
+      base_url: "https://api.groq.com/openai/v1"
+      model: "openai/gpt-oss-120b"
+      api_key_env: GROQ_API_KEY
+      threads: 1
+      stages: [analyst]
+    # OpenRouter бесплатно: всего ~50 запросов в день на все модели :free вместе,
+    # поэтому им даём только оценку фото (20 + 20 запросов на выборку из 20).
+    or_gemma:
+      provider: openai_compatible
+      base_url: "https://openrouter.ai/api/v1"
+      model: "google/gemma-4-31b-it:free"
+      api_key_env: OPENROUTER_API_KEY
+      threads: 1
+      stages: [vision]
+    or_nemotron:
+      provider: openai_compatible
+      base_url: "https://openrouter.ai/api/v1"
+      model: "nvidia/nemotron-3.5-super-vl:free"
+      api_key_env: OPENROUTER_API_KEY
+      threads: 1
+      stages: [vision]
 
 # Корзины для разбивок в отчёте.
 buckets:

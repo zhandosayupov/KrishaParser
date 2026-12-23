@@ -21,7 +21,8 @@ CREATE TABLE metrics (
 """
 
 _URGENT = re.compile(r"срочн", re.I)
-_BARGAIN = re.compile(r"торг", re.I)
+# «торг», «торгуемся», «торговаться», но не «торговый центр» и не «Евроторг».
+_BARGAIN = re.compile(r"\bторг(?!ов(?!ат))", re.I)
 _NO_BARGAIN = re.compile(r"без\s+торга|торга\s+нет|не\s+торгу|торг\s+не\s*уместен", re.I)
 
 

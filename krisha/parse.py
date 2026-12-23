@@ -13,6 +13,10 @@ class BlockedError(Exception):
     """Сайт показал проверку на бота вместо страницы."""
 
 
+class LayoutError(Exception):
+    """Страница пришла, но объявления на ней не нашлись: похоже, поменялась вёрстка."""
+
+
 def is_blocked(html, status_code=200):
     return status_code in (403, 429) or "/.safeline/" in html[:5000]
 

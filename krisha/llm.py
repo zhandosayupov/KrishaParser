@@ -74,7 +74,7 @@ def _ask_claude_cli(stage, prompt, images, schema):
     env["MAX_THINKING_TOKENS"] = str(stage.get("thinking_tokens", 0))
     try:
         proc = subprocess.run(cmd, input=message + chr(10), capture_output=True, text=True,
-                              encoding="utf-8", env=env, timeout=stage.get("timeout_sec", 300))
+                              encoding="utf-8", errors="replace", env=env, timeout=stage.get("timeout_sec", 300))
     except subprocess.TimeoutExpired:
         raise LLMError("claude не ответил за отведённое время")
     # Вывод — поток строк JSON; итог лежит в строке с type = result.

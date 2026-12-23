@@ -1,0 +1,27 @@
+# Тесты на каждый push в main и каждый pull request. В сеть сайта и к ИИ не ходят.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.10"}      # самая старая поддерживаемая версия
+          - {os: windows-latest, python: "3.13"}     # как у владельца
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover tests

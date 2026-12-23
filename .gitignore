@@ -3,4 +3,5 @@ __pycache__/
 data/
 report.html
 report_*.html
+compare_*.html
 handoff*

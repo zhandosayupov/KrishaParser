@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS runs (
     found       INTEGER,
     new         INTEGER,
     price_changed INTEGER,
-    status      TEXT                   -- ok / blocked / error
+    status      TEXT                   -- ok / partial (упёрлись в max_pages) / blocked / error
 );
 """
 

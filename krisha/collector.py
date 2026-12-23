@@ -13,7 +13,7 @@ import requests
 
 from . import db
 from .config import search_params, build_list_url
-from .parse import parse_list_page, total_count, is_blocked, BlockedError
+from .parse import parse_list_page, total_count, is_blocked, BlockedError, LayoutError
 
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -62,7 +62,8 @@ def collect(cfg, con, log=print):
         part = [(k, v) for k, v in params if k not in (PRICE_FROM, PRICE_TO)]
         part = [(PRICE_FROM, str(lo)), (PRICE_TO, str(hi))] + part
         html = fetch(part, 1)
-        total = total_count(html) or 0
+        count = total_count(html)
+        total = count or 0
         if total > SITE_LIMIT and hi - lo > 1_000_000:
             mid = (lo + hi) // 2
             log(f"Цена {lo / 1e6:.0f}–{hi / 1e6:.0f} млн: {total} объявлений, делю на части")
@@ -73,10 +74,16 @@ def collect(cfg, con, log=print):
         page = 1
         while True:
             on_page, fresh = save(html)
+            if page == 1 and not on_page and count != 0:
+                raise LayoutError(f"объявлений на сайте: {total or 'неизвестно'}, разобрано: 0")
             if page == 1 or page % 25 == 0:
                 log(f"  стр. {page}: всего собрано {len(seen_ids)}")
             # Конец: пустая страница, либо на ней только уже виденные (закреплённые) объявления.
-            if not on_page or not fresh or page >= c["max_pages"]:
+            if not on_page or not fresh:
+                break
+            if page >= c["max_pages"]:
+                stats["status"] = "partial"
+                log(f"  Остановка на стр. {page}: достигнут предел max_pages. Проход неполный.")
                 break
             page += 1
             html = fetch(part, page)
@@ -88,6 +95,9 @@ def collect(cfg, con, log=print):
     except BlockedError as e:
         stats["status"] = "blocked"
         log(f"СТОП: сайт показал проверку на бота ({e}). Прогресс сохранён, повторите позже.")
+    except LayoutError as e:
+        stats["status"] = "error"
+        log(f"СТОП: не удалось разобрать страницу ({e}). Похоже, сайт поменял вёрстку — см. parse.py.")
     except requests.RequestException as e:
         stats["status"] = "error"
         log(f"СТОП: ошибка сети ({e}). Прогресс сохранён.")

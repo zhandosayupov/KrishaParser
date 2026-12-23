@@ -6,6 +6,7 @@
     python run.py photos    — скачать фото (photos 20 — только для 20 объявлений)
     python run.py vision    — оценка фото ИИ (vision 5 — только для 5 квартир)
     python run.py analyst   — вердикт ИИ по лучшим кандидатам (analyst 5 — по 5 в сценарии)
+    python run.py compare   — сравнить модели ИИ на одной выборке (compare vision 20, compare report)
     python run.py report    — построить report.html
     python run.py stats     — краткая сводка по базе
 
@@ -18,7 +19,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from krisha import db
+from krisha import compare, db
 from krisha.analyst import analyse
 from krisha.benefit import compute as compute_benefit
 from krisha.collector import collect
@@ -70,6 +71,23 @@ def cmd_vision(cfg, con):
     print("Оценено квартир:", assess(cfg, con, ROOT, limit=limit))
 
 
+def cmd_compare(cfg, con):
+    """compare [vision|analyst] [N] — прогнать кандидатов из config.yaml; compare report — только отчёт;
+    compare reset — забыть выборку квартир."""
+    args = sys.argv[2:]
+    path = ROOT / cfg["paths"]["report"]
+    path = path.with_name("compare_" + path.name)
+    if args[:1] == ["reset"]:
+        compare.reset(con)
+        return
+    if args[:1] != ["report"]:
+        compute_benefit(cfg, con)
+        stages = [a for a in args if a in compare.STAGES] or compare.STAGES
+        n = next((int(a) for a in args if a.isdigit()), None)
+        compare.run(cfg, con, ROOT, stages, n)
+    compare.build_report(cfg, con, ROOT, path)
+
+
 def cmd_all(cfg, con):
     """Полный цикл: собрать, посчитать, построить отчёт."""
     stats = collect(cfg, con)
@@ -112,7 +130,7 @@ def start_log(config_path, name):
 
 COMMANDS = {"all": cmd_all, "collect": cmd_collect, "enrich": cmd_enrich,
             "photos": cmd_photos,
-            "vision": cmd_vision, "analyst": cmd_analyst,
+            "vision": cmd_vision, "analyst": cmd_analyst, "compare": cmd_compare,
             "report": cmd_report, "stats": cmd_stats}
 
 if __name__ == "__main__":
